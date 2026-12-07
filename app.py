@@ -3,72 +3,189 @@ import streamlit as st
 import pandas as pd
 
 st.set_page_config(
-    page_title="Dashboard Subtel",
+    page_title="Conecta Chile | Subtel",
     page_icon="📊",
     layout="wide"
 )
 
-# Cargar los datos limpios de la EV3
+REGIONES = {
+    1: "Tarapaca",
+    2: "Antofagasta",
+    3: "Atacama",
+    4: "Coquimbo",
+    5: "Valparaiso",
+    6: "O'Higgins",
+    7: "Maule",
+    8: "Biobio",
+    9: "La Araucania",
+    10: "Los Lagos",
+    11: "Aysen",
+    12: "Magallanes",
+    13: "Metropolitana",
+    14: "Los Rios",
+    15: "Arica y Parinacota",
+    16: "Nuble"
+}
+
+NORTE = [
+    "Arica y Parinacota",
+    "Tarapaca",
+    "Antofagasta",
+    "Atacama"
+]
+
+def numero(valor):
+    return f"{valor:,.0f}".replace(",", ".")
+
 @st.cache_data
 def cargar_datos():
-    df = pd.read_csv("subtel_internet_fija_comunas_limpio.csv")
-    df["periodo"] = pd.to_datetime(df["periodo"])
-    return df
+    datos = pd.read_csv(
+        "subtel_internet_fija_comunas_limpio.csv"
+    )
+    datos["periodo"] = pd.to_datetime(datos["periodo"])
+    datos["region"] = datos["region"].astype(int)
+    datos["conexiones"] = pd.to_numeric(datos["conexiones"])
+    datos["region_nombre"] = datos["region"].map(REGIONES)
+    return datos
 
 df = cargar_datos()
 
 st.title("📊 Conecta Chile | Dashboard Subtel")
-st.write("Analisis de conexiones residenciales de internet fijo en Chile.")
-st.caption("Fuente: Subtel | Datos desde enero de 2019 hasta junio de 2026")
-
-st.divider()
-
-col1, col2, col3 = st.columns(3)
-
-with col1:
-    st.metric("Registros analizados", f"{len(df):,}".replace(",", "."))
-
-with col2:
-    st.metric("Comunas", df["comuna"].nunique())
-
-with col3:
-    st.metric("Periodos mensuales", df["periodo"].nunique())
-
-st.subheader("Vista previa de los datos")
-st.dataframe(df.head(10), use_container_width=True)
-
-
-# Filtro de region
-st.sidebar.header("Filtros del dashboard")
-
-regiones = sorted(df["region"].dropna().unique())
-
-region_elegida = st.sidebar.selectbox(
-    "Selecciona una region",
-    ["Todas"] + list(regiones)
+st.caption(
+    "Conexiones residenciales de internet fijo | "
+    "Datos oficiales de Subtel"
 )
 
-if region_elegida == "Todas":
-    datos_region = df.copy()
-else:
-    datos_region = df[df["region"] == region_elegida].copy()
+# FILTROS
+st.sidebar.header("Filtros")
 
-# Filtro de comuna
-comunas = sorted(datos_region["comuna"].unique())
-
-comuna_elegida = st.sidebar.selectbox(
-    "Selecciona una comuna",
-    ["Todas"] + comunas
+regiones_elegidas = st.sidebar.multiselect(
+    "Regiones",
+    sorted(df["region_nombre"].dropna().unique()),
+    default=NORTE
 )
 
-if comuna_elegida == "Todas":
-    datos_filtrados = datos_region.copy()
-else:
-    datos_filtrados = datos_region[
-        datos_region["comuna"] == comuna_elegida
-    ].copy()
+if not regiones_elegidas:
+    st.warning("Selecciona al menos una region.")
+    st.stop()
 
-st.subheader("Datos segun los filtros seleccionados")
-st.dataframe(datos_filtrados.head(20), use_container_width=True)
+df_region = df[
+    df["region_nombre"].isin(regiones_elegidas)
+]
 
-st.write("Registros filtrados:", len(datos_filtrados))
+comunas_elegidas = st.sidebar.multiselect(
+    "Comunas (opcional)",
+    sorted(df_region["comuna"].unique())
+)
+
+df_lugar = df_region.copy()
+
+if comunas_elegidas:
+    df_lugar = df_lugar[
+        df_lugar["comuna"].isin(comunas_elegidas)
+    ]
+
+meses = sorted(
+    df["periodo"].dt.strftime("%Y-%m").unique().tolist()
+)
+
+desde, hasta = st.sidebar.select_slider(
+    "Periodo de comparacion",
+    options=meses,
+    value=("2023-06", "2026-06")
+)
+
+if desde >= hasta:
+    st.warning("Selecciona un periodo valido.")
+    st.stop()
+
+inicio = pd.Timestamp(desde)
+fin = pd.Timestamp(hasta)
+
+datos_filtrados = df_lugar[
+    df_lugar["periodo"].between(inicio, fin)
+].copy()
+
+# COMPARAR LOS MISMOS MESES Y COMUNAS
+columnas = ["region", "comuna", "conexiones"]
+
+primer_mes = datos_filtrados[
+    datos_filtrados["periodo"] == inicio
+][columnas]
+
+ultimo_mes = datos_filtrados[
+    datos_filtrados["periodo"] == fin
+][columnas]
+
+comparables = ultimo_mes.merge(
+    primer_mes,
+    on=["region", "comuna"],
+    how="inner",
+    suffixes=("_final", "_inicial")
+)
+
+if comparables.empty:
+    st.warning(
+        "No hay comunas con registros en ambos meses. "
+        "Cambia los filtros."
+    )
+    st.stop()
+
+conexiones_final = comparables["conexiones_final"].sum()
+conexiones_inicial = comparables["conexiones_inicial"].sum()
+
+comunas_final = len(ultimo_mes)
+comunas_inicial = len(primer_mes)
+
+promedio_final = comparables["conexiones_final"].mean()
+promedio_inicial = comparables["conexiones_inicial"].mean()
+
+# KPI DINAMICOS
+st.subheader("Indicadores principales")
+
+c1, c2, c3 = st.columns(3)
+
+with c1:
+    st.metric(
+        "Conexiones comparables (cantidad)",
+        numero(conexiones_final),
+        f"{conexiones_final - conexiones_inicial:+,} conexiones".replace(",", ".")
+    )
+
+with c2:
+    st.metric(
+        "Comunas con datos (cantidad)",
+        numero(comunas_final),
+        f"{comunas_final - comunas_inicial:+} comunas"
+    )
+
+with c3:
+    st.metric(
+        "Promedio por comuna comparable (conexiones)",
+        numero(promedio_final),
+        f"{promedio_final - promedio_inicial:+,.0f} conexiones".replace(",", ".")
+    )
+
+st.info(
+    "Las comparaciones utilizan las mismas comunas "
+    "con datos disponibles en ambos meses. "
+    "No se reemplazan los datos faltantes por cero."
+)
+
+if inicio.month != fin.month:
+    st.warning(
+        "Para comparar mejor los resultados, "
+        "se recomienda seleccionar el mismo mes "
+        "en ambos años."
+    )
+
+st.subheader("Vista previa de los datos filtrados")
+st.dataframe(
+    datos_filtrados.head(20),
+    use_container_width=True
+)
+
+st.caption(
+    "Fuente: Subtel | Serie de conexiones fijas "
+    "residenciales | Actualizacion: junio de 2026"
+)
