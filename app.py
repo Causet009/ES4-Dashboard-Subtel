@@ -189,3 +189,210 @@ st.caption(
     "Fuente: Subtel | Serie de conexiones fijas "
     "residenciales | Actualizacion: junio de 2026"
 )
+
+
+# COMMIT 3: CUATRO GRAFICOS INTERACTIVOS
+import plotly.express as px
+import plotly.graph_objects as go
+
+st.divider()
+st.header("📈 Análisis visual de las conexiones")
+
+# Se utilizan las mismas comunas con registros
+# en ambos extremos del periodo seleccionado.
+llaves = comparables[["region", "comuna"]].drop_duplicates()
+
+datos_graficos = datos_filtrados.merge(
+    llaves, on=["region", "comuna"], how="inner"
+)
+
+izquierda, derecha = st.columns(2)
+
+# GRAFICO 1: EVOLUCION MENSUAL
+serie = (
+    datos_graficos.groupby(
+        ["periodo", "region_nombre"], as_index=False
+    )
+    .agg(
+        conexiones=("conexiones", "sum"),
+        comunas_con_datos=("comuna", "nunique")
+    )
+)
+
+fig1 = px.line(
+    serie,
+    x="periodo",
+    y="conexiones",
+    color="region_nombre",
+    markers=True,
+    custom_data=["comunas_con_datos"],
+    title="1. Evolución mensual por región",
+    labels={
+        "periodo": "Mes",
+        "conexiones": "Conexiones",
+        "region_nombre": "Región"
+    }
+)
+
+fig1.update_traces(
+    hovertemplate=(
+        "Mes: %{x|%m/%Y}<br>"
+        "Conexiones: %{y:,.0f}<br>"
+        "Comunas con datos: %{customdata[0]}"
+        "<extra>%{fullData.name}</extra>"
+    )
+)
+fig1.update_layout(template="plotly_white")
+
+with izquierda:
+    st.plotly_chart(fig1, use_container_width=True)
+
+
+# GRAFICO 2: COMUNAS CON MENOS CONEXIONES
+menores = comparables.nsmallest(
+    10, "conexiones_final"
+).copy()
+
+menores["ubicacion"] = (
+    menores["comuna"] + " | "
+    + menores["region"].map(REGIONES)
+)
+
+fig2 = px.bar(
+    menores.sort_values("conexiones_final"),
+    x="conexiones_final",
+    y="ubicacion",
+    orientation="h",
+    text="conexiones_final",
+    title=f"2. Comunas con menos conexiones ({hasta})",
+    labels={
+        "conexiones_final": "Conexiones",
+        "ubicacion": "Comuna"
+    }
+)
+
+fig2.update_layout(
+    template="plotly_white",
+    yaxis_title=None
+)
+fig2.update_traces(
+    textposition="outside",
+    cliponaxis=False
+)
+
+with derecha:
+    st.plotly_chart(fig2, use_container_width=True)
+
+
+# GRAFICO 3: COMPARACION REGIONAL
+resumen_region = (
+    comparables.groupby("region", as_index=False)[
+        ["conexiones_inicial", "conexiones_final"]
+    ].sum()
+)
+
+resumen_region["region_nombre"] = (
+    resumen_region["region"].map(REGIONES)
+)
+
+region_larga = resumen_region.melt(
+    id_vars="region_nombre",
+    value_vars=[
+        "conexiones_inicial",
+        "conexiones_final"
+    ],
+    var_name="periodo_comparado",
+    value_name="conexiones"
+)
+
+region_larga["periodo_comparado"] = (
+    region_larga["periodo_comparado"].map({
+        "conexiones_inicial": desde,
+        "conexiones_final": hasta
+    })
+)
+
+fig3 = px.bar(
+    region_larga,
+    x="region_nombre",
+    y="conexiones",
+    color="periodo_comparado",
+    barmode="group",
+    title="3. Comparación regional",
+    labels={
+        "region_nombre": "Región",
+        "conexiones": "Conexiones",
+        "periodo_comparado": "Mes"
+    }
+)
+
+fig3.update_layout(template="plotly_white")
+
+
+# GRAFICO 4: MAPA DE CALOR
+serie_total = (
+    datos_graficos.groupby(
+        "periodo", as_index=False
+    )["conexiones"].sum()
+)
+
+serie_total["anio"] = (
+    serie_total["periodo"].dt.year
+)
+serie_total["mes"] = (
+    serie_total["periodo"].dt.month
+)
+
+matriz = (
+    serie_total.pivot(
+        index="mes",
+        columns="anio",
+        values="conexiones"
+    )
+    .reindex(index=range(1, 13))
+)
+
+meses_nombres = [
+    "Ene", "Feb", "Mar", "Abr",
+    "May", "Jun", "Jul", "Ago",
+    "Sep", "Oct", "Nov", "Dic"
+]
+
+fig4 = go.Figure(
+    data=go.Heatmap(
+        x=[str(anio) for anio in matriz.columns],
+        y=meses_nombres,
+        z=matriz.values,
+        colorscale="Blues",
+        hoverongaps=False,
+        hovertemplate=(
+            "Año: %{x}<br>"
+            "Mes: %{y}<br>"
+            "Conexiones: %{z:,.0f}"
+            "<extra></extra>"
+        )
+    )
+)
+
+fig4.update_layout(
+    title="4. Mapa de calor mensual",
+    xaxis_title="Año",
+    yaxis_title="Mes",
+    template="plotly_white"
+)
+
+izquierda2, derecha2 = st.columns(2)
+
+with izquierda2:
+    st.plotly_chart(fig3, use_container_width=True)
+
+with derecha2:
+    st.plotly_chart(fig4, use_container_width=True)
+
+st.caption(
+    "Los gráficos utilizan comunas con registros "
+    "en ambos meses comparados. La cantidad de "
+    "comunas informadas puede variar en meses "
+    "intermedios. Los datos faltantes no "
+    "se consideran cero conexiones."
+)
