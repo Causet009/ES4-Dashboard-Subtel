@@ -1,41 +1,85 @@
 
 import streamlit as st
 import pandas as pd
+import plotly.express as px
 
 st.set_page_config(
     page_title="Conecta Chile | Subtel",
-    page_icon="📊",
-    layout="wide"
+    page_icon="📡",
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
+# DISEÑO COMPACTO
+st.markdown("""
+<style>
+[data-testid="stAppViewContainer"] {
+    background-color: #0e121b;
+}
+[data-testid="stSidebar"] {
+    background-color: #171d29;
+}
+.block-container {
+    padding-top: 2.2rem;       
+    padding-bottom: 0.5rem;
+    max-width: 1450px;
+}
+h1 {
+    font-size: 1.65rem !important;
+    margin-bottom: 0 !important;
+}
+[data-testid="stMetric"] {
+    background: #1b2432;
+    border: 1px solid #303d50;
+    border-radius: 10px;
+    padding: 8px 12px;
+}
+[data-testid="stMetricLabel"] {
+    font-size: .80rem;
+    color: #f3f5f9 !important;
+}
+[data-testid="stMetricValue"] {
+    font-size: 1.5rem;
+    color: #f3f5f9 !important;
+}
+[data-testid="stMetricDelta"] {
+    font-size: .74rem;
+}
+</style>
+""", unsafe_allow_html=True)
+
 REGIONES = {
-    1: "Tarapaca",
+    1: "Tarapacá",
     2: "Antofagasta",
     3: "Atacama",
     4: "Coquimbo",
-    5: "Valparaiso",
+    5: "Valparaíso",
     6: "O'Higgins",
     7: "Maule",
-    8: "Biobio",
-    9: "La Araucania",
+    8: "Biobío",
+    9: "La Araucanía",
     10: "Los Lagos",
-    11: "Aysen",
+    11: "Aysén",
     12: "Magallanes",
     13: "Metropolitana",
-    14: "Los Rios",
+    14: "Los Ríos",
     15: "Arica y Parinacota",
-    16: "Nuble"
+    16: "Ñuble"
 }
 
 NORTE = [
     "Arica y Parinacota",
-    "Tarapaca",
+    "Tarapacá",
     "Antofagasta",
     "Atacama"
 ]
 
+ROJO = "#ef4565"
+
+
 def numero(valor):
     return f"{valor:,.0f}".replace(",", ".")
+
 
 @st.cache_data
 def cargar_datos():
@@ -43,356 +87,441 @@ def cargar_datos():
         "subtel_internet_fija_comunas_limpio.csv"
     )
     datos["periodo"] = pd.to_datetime(datos["periodo"])
-    datos["region"] = datos["region"].astype(int)
-    datos["conexiones"] = pd.to_numeric(datos["conexiones"])
     datos["region_nombre"] = datos["region"].map(REGIONES)
     return datos
 
+
 df = cargar_datos()
 
-st.title("📊 Conecta Chile | Dashboard Subtel")
-st.caption(
-    "Conexiones residenciales de internet fijo | "
-    "Datos oficiales de Subtel"
-)
+# FILTROS DEL PANEL IZQUIERDO
+st.sidebar.title("🔎 Explorar datos")
 
-# FILTROS
-st.sidebar.header("Filtros")
-
-regiones_elegidas = st.sidebar.multiselect(
+regiones = st.sidebar.multiselect(
     "Regiones",
     sorted(df["region_nombre"].dropna().unique()),
     default=NORTE
 )
 
-if not regiones_elegidas:
-    st.warning("Selecciona al menos una region.")
+if not regiones:
+    st.warning("Selecciona al menos una región.")
     st.stop()
 
-df_region = df[
-    df["region_nombre"].isin(regiones_elegidas)
+base_regiones = df[
+    df["region_nombre"].isin(regiones)
 ]
 
-comunas_elegidas = st.sidebar.multiselect(
-    "Comunas (opcional)",
-    sorted(df_region["comuna"].unique())
+comunas = st.sidebar.multiselect(
+    "Comunas (vacío = todas)",
+    sorted(base_regiones["comuna"].unique())
 )
 
-df_lugar = df_region.copy()
-
-if comunas_elegidas:
-    df_lugar = df_lugar[
-        df_lugar["comuna"].isin(comunas_elegidas)
+if comunas:
+    base = base_regiones[
+        base_regiones["comuna"].isin(comunas)
     ]
+else:
+    base = base_regiones
 
-meses = sorted(
-    df["periodo"].dt.strftime("%Y-%m").unique().tolist()
+periodos = sorted(
+    df["periodo"].dt.strftime("%Y-%m").unique()
 )
 
 desde, hasta = st.sidebar.select_slider(
-    "Periodo de comparacion",
-    options=meses,
+    "Comparar meses",
+    options=periodos,
     value=("2023-06", "2026-06")
 )
 
 if desde >= hasta:
-    st.warning("Selecciona un periodo valido.")
+    st.warning(
+        "El mes final debe ser posterior al inicial."
+    )
     st.stop()
 
+opciones = [
+    "1 · Evolución mensual",
+    "2 · Comunas con menos conexiones",
+    "3 · Comparación regional",
+    "4 · Variación por comuna"
+]
+
+vista = st.sidebar.radio(
+    "Gráfico para presentar",
+    opciones
+)
+
+equidad = st.sidebar.checkbox(
+    "Priorizar equidad territorial",
+    value=True
+)
+
+# PREPARACION DE DATOS
 inicio = pd.Timestamp(desde)
 fin = pd.Timestamp(hasta)
 
-datos_filtrados = df_lugar[
-    df_lugar["periodo"].between(inicio, fin)
+filtrado = base[
+    base["periodo"].between(inicio, fin)
 ].copy()
 
-# COMPARAR LOS MISMOS MESES Y COMUNAS
-columnas = ["region", "comuna", "conexiones"]
+claves = ["region", "comuna"]
 
-primer_mes = datos_filtrados[
-    datos_filtrados["periodo"] == inicio
-][columnas]
+primero = filtrado[
+    filtrado["periodo"] == inicio
+][claves + ["conexiones"]]
 
-ultimo_mes = datos_filtrados[
-    datos_filtrados["periodo"] == fin
-][columnas]
+ultimo = filtrado[
+    filtrado["periodo"] == fin
+][claves + ["conexiones"]]
 
-comparables = ultimo_mes.merge(
-    primer_mes,
-    on=["region", "comuna"],
+comparacion = primero.merge(
+    ultimo,
+    on=claves,
     how="inner",
-    suffixes=("_final", "_inicial")
+    suffixes=("_inicio", "_final")
 )
 
-if comparables.empty:
+if comparacion.empty:
     st.warning(
-        "No hay comunas con registros en ambos meses. "
+        "No hay comunas con datos en ambos meses. "
         "Cambia los filtros."
     )
     st.stop()
 
-conexiones_final = comparables["conexiones_final"].sum()
-conexiones_inicial = comparables["conexiones_inicial"].sum()
-
-comunas_final = len(ultimo_mes)
-comunas_inicial = len(primer_mes)
-
-promedio_final = comparables["conexiones_final"].mean()
-promedio_inicial = comparables["conexiones_inicial"].mean()
-
-# KPI DINAMICOS
-st.subheader("Indicadores principales")
-
-c1, c2, c3 = st.columns(3)
-
-with c1:
-    st.metric(
-        "Conexiones comparables (cantidad)",
-        numero(conexiones_final),
-        f"{conexiones_final - conexiones_inicial:+,} conexiones".replace(",", ".")
-    )
-
-with c2:
-    st.metric(
-        "Comunas con datos (cantidad)",
-        numero(comunas_final),
-        f"{comunas_final - comunas_inicial:+} comunas"
-    )
-
-with c3:
-    st.metric(
-        "Promedio por comuna comparable (conexiones)",
-        numero(promedio_final),
-        f"{promedio_final - promedio_inicial:+,.0f} conexiones".replace(",", ".")
-    )
-
-st.info(
-    "Las comparaciones utilizan las mismas comunas "
-    "con datos disponibles en ambos meses. "
-    "No se reemplazan los datos faltantes por cero."
+comparacion["variacion"] = (
+    comparacion["conexiones_final"]
+    - comparacion["conexiones_inicio"]
 )
 
-if inicio.month != fin.month:
-    st.warning(
-        "Para comparar mejor los resultados, "
-        "se recomienda seleccionar el mismo mes "
-        "en ambos años."
-    )
-
-st.subheader("Vista previa de los datos filtrados")
-st.dataframe(
-    datos_filtrados.head(20),
-    use_container_width=True
+comparacion["region_nombre"] = (
+    comparacion["region"].map(REGIONES)
 )
+
+serie_base = filtrado.merge(
+    comparacion[claves],
+    on=claves,
+    how="inner"
+)
+
+# CALCULO DE KPI
+valor_inicio = int(
+    comparacion["conexiones_inicio"].sum()
+)
+valor_final = int(
+    comparacion["conexiones_final"].sum()
+)
+
+variacion_total = valor_final - valor_inicio
+
+if valor_inicio:
+    porcentaje = variacion_total / valor_inicio * 100
+else:
+    porcentaje = None
+
+mediana_inicio = comparacion[
+    "conexiones_inicio"
+].median()
+
+mediana_final = comparacion[
+    "conexiones_final"
+].median()
+
+comunas_inicial = len(primero)
+comunas_final = len(ultimo)
+
+# CABECERA
+st.title("📡 CONECTA CHILE | Análisis territorial del internet fijo")
 
 st.caption(
-    "Fuente: Subtel | Serie de conexiones fijas "
-    "residenciales | Actualizacion: junio de 2026"
+    f"Internet fijo residencial · {desde} a {hasta} "
+    f"· {len(comparacion)} comunas comparables"
 )
 
+# CUATRO INDICADORES
+k1, k2, k3, k4 = st.columns(4, gap="small")
 
-# COMMIT 3: CUATRO GRAFICOS INTERACTIVOS
-import plotly.express as px
-import plotly.graph_objects as go
-
-st.divider()
-st.header("📈 Análisis visual de las conexiones")
-
-# Se utilizan las mismas comunas con registros
-# en ambos extremos del periodo seleccionado.
-llaves = comparables[["region", "comuna"]].drop_duplicates()
-
-datos_graficos = datos_filtrados.merge(
-    llaves, on=["region", "comuna"], how="inner"
-)
-
-izquierda, derecha = st.columns(2)
-
-# GRAFICO 1: EVOLUCION MENSUAL
-serie = (
-    datos_graficos.groupby(
-        ["periodo", "region_nombre"], as_index=False
+with k1:
+    st.metric(
+        "Conexiones finales",
+        numero(valor_final),
+        f"{variacion_total:+,} vs. inicio".replace(",", ".")
     )
-    .agg(
-        conexiones=("conexiones", "sum"),
-        comunas_con_datos=("comuna", "nunique")
+
+with k2:
+    st.metric(
+        "Crecimiento del período",
+        f"{porcentaje:+.1f}%" if porcentaje is not None else "N/D",
+        "respecto al mes inicial",
+        delta_color="off"
     )
-)
 
-fig1 = px.line(
-    serie,
-    x="periodo",
-    y="conexiones",
-    color="region_nombre",
-    markers=True,
-    custom_data=["comunas_con_datos"],
-    title="1. Evolución mensual por región",
-    labels={
-        "periodo": "Mes",
-        "conexiones": "Conexiones",
-        "region_nombre": "Región"
-    }
-)
-
-fig1.update_traces(
-    hovertemplate=(
-        "Mes: %{x|%m/%Y}<br>"
-        "Conexiones: %{y:,.0f}<br>"
-        "Comunas con datos: %{customdata[0]}"
-        "<extra>%{fullData.name}</extra>"
+with k3:
+    st.metric(
+        "Comunas con datos",
+        numero(comunas_final),
+        f"{comunas_final - comunas_inicial:+} vs. inicio"
     )
-)
-fig1.update_layout(template="plotly_white")
 
-with izquierda:
-    st.plotly_chart(fig1, use_container_width=True)
+with k4:
+    st.metric(
+        "Mediana por comuna",
+        f"{numero(mediana_final)} conexiones",
+        f"{mediana_final - mediana_inicio:+,.0f} vs. inicio".replace(",", ".")
+    )
 
+# GRAFICO 1: EVOLUCION
+if vista.startswith("1"):
+
+    grafico = serie_base.groupby(
+        ["periodo", "region_nombre"],
+        as_index=False
+    )["conexiones"].sum()
+
+    fig = px.line(
+        grafico,
+        x="periodo",
+        y="conexiones",
+        color="region_nombre",
+        markers=True,
+    title="Evolución mensual de conexiones residenciales",
+        labels={
+            "periodo": "Mes",
+            "conexiones": "Conexiones",
+            "region_nombre": "Región"
+        }
+    )
+
+    fig.update_yaxes(rangemode="tozero")
 
 # GRAFICO 2: COMUNAS CON MENOS CONEXIONES
-menores = comparables.nsmallest(
-    10, "conexiones_final"
-).copy()
+elif vista.startswith("2"):
 
-menores["ubicacion"] = (
-    menores["comuna"] + " | "
-    + menores["region"].map(REGIONES)
-)
+    grafico = comparacion.nsmallest(
+        10, "conexiones_final"
+    ).copy()
 
-fig2 = px.bar(
-    menores.sort_values("conexiones_final"),
-    x="conexiones_final",
-    y="ubicacion",
-    orientation="h",
-    text="conexiones_final",
-    title=f"2. Comunas con menos conexiones ({hasta})",
-    labels={
-        "conexiones_final": "Conexiones",
-        "ubicacion": "Comuna"
-    }
-)
+    grafico["ubicacion"] = (
+        grafico["comuna"]
+        + " · "
+        + grafico["region_nombre"]
+    )
 
-fig2.update_layout(
-    template="plotly_white",
-    yaxis_title=None
-)
-fig2.update_traces(
-    textposition="outside",
-    cliponaxis=False
-)
+    fig = px.bar(
+        grafico.sort_values("conexiones_final"),
+        x="conexiones_final",
+        y="ubicacion",
+        orientation="h",
+        text="conexiones_final",
+        title=f"Comunas con menor número de conexiones · {hasta}",
+        labels={
+            "conexiones_final": "Conexiones",
+            "ubicacion": "Comuna"
+        }
+    )
 
-with derecha:
-    st.plotly_chart(fig2, use_container_width=True)
+    fig.update_traces(
+        marker_color=ROJO,
+        textposition="outside",
+        cliponaxis=False
+    )
 
+    fig.update_xaxes(rangemode="tozero")
 
 # GRAFICO 3: COMPARACION REGIONAL
-resumen_region = (
-    comparables.groupby("region", as_index=False)[
-        ["conexiones_inicial", "conexiones_final"]
+elif vista.startswith("3"):
+
+    grafico = comparacion.groupby(
+        "region_nombre",
+        as_index=False
+    )[
+        ["conexiones_inicio", "conexiones_final"]
     ].sum()
-)
 
-resumen_region["region_nombre"] = (
-    resumen_region["region"].map(REGIONES)
-)
+    grafico = grafico.melt(
+        id_vars="region_nombre",
+        var_name="mes",
+        value_name="conexiones"
+    )
 
-region_larga = resumen_region.melt(
-    id_vars="region_nombre",
-    value_vars=[
-        "conexiones_inicial",
-        "conexiones_final"
-    ],
-    var_name="periodo_comparado",
-    value_name="conexiones"
-)
-
-region_larga["periodo_comparado"] = (
-    region_larga["periodo_comparado"].map({
-        "conexiones_inicial": desde,
+    grafico["mes"] = grafico["mes"].map({
+        "conexiones_inicio": desde,
         "conexiones_final": hasta
     })
-)
 
-fig3 = px.bar(
-    region_larga,
-    x="region_nombre",
-    y="conexiones",
-    color="periodo_comparado",
-    barmode="group",
-    title="3. Comparación regional",
-    labels={
-        "region_nombre": "Región",
-        "conexiones": "Conexiones",
-        "periodo_comparado": "Mes"
-    }
-)
-
-fig3.update_layout(template="plotly_white")
-
-
-# GRAFICO 4: MAPA DE CALOR
-serie_total = (
-    datos_graficos.groupby(
-        "periodo", as_index=False
-    )["conexiones"].sum()
-)
-
-serie_total["anio"] = (
-    serie_total["periodo"].dt.year
-)
-serie_total["mes"] = (
-    serie_total["periodo"].dt.month
-)
-
-matriz = (
-    serie_total.pivot(
-        index="mes",
-        columns="anio",
-        values="conexiones"
+    fig = px.bar(
+        grafico,
+        x="region_nombre",
+        y="conexiones",
+        color="mes",
+        barmode="group",
+        color_discrete_sequence=["#718096", ROJO],
+        title="Comparación de conexiones residenciales por región",
+        labels={
+            "region_nombre": "Región",
+            "conexiones": "Conexiones",
+            "mes": "Mes"
+        }
     )
-    .reindex(index=range(1, 13))
-)
 
-meses_nombres = [
-    "Ene", "Feb", "Mar", "Abr",
-    "May", "Jun", "Jul", "Ago",
-    "Sep", "Oct", "Nov", "Dic"
-]
+    fig.update_yaxes(rangemode="tozero")
 
-fig4 = go.Figure(
-    data=go.Heatmap(
-        x=[str(anio) for anio in matriz.columns],
-        y=meses_nombres,
-        z=matriz.values,
-        colorscale="Blues",
-        hoverongaps=False,
-        hovertemplate=(
-            "Año: %{x}<br>"
-            "Mes: %{y}<br>"
-            "Conexiones: %{z:,.0f}"
-            "<extra></extra>"
+# GRAFICO 4: VARIACION POR COMUNA
+else:
+
+    grafico = comparacion.nlargest(
+        12, "variacion"
+    ).copy()
+
+    grafico["ubicacion"] = (
+        grafico["comuna"]
+        + " · "
+        + grafico["region_nombre"]
+    )
+
+    grafico["sentido"] = grafico["variacion"].apply(
+        lambda valor: (
+            "Aumentó" if valor >= 0 else "Disminuyó"
         )
     )
+
+    fig = px.bar(
+        grafico.sort_values("variacion"),
+        x="variacion",
+        y="ubicacion",
+        orientation="h",
+        color="sentido",
+        color_discrete_map={
+            "Aumentó": ROJO,
+            "Disminuyó": "#718096"
+        },
+        title="Comunas con mayores aumentos de conexiones",
+        labels={
+            "variacion": "Cambio en conexiones",
+            "ubicacion": "Comuna",
+            "sentido": "Resultado"
+        }
+    )
+
+    fig.add_vline(
+        x=0,
+        line_color="#b7becb",
+        line_width=1
+    )
+
+# TAMAÑO UNICO PARA TODOS LOS GRAFICOS
+fig.update_layout(
+    template="plotly_dark",
+    height=355,
+    margin=dict(l=8, r=28, t=45, b=25),
+    font=dict(size=12),
+    legend=dict(
+        orientation="h",
+        y=-0.21,
+        x=0
+    )
 )
 
-fig4.update_layout(
-    title="4. Mapa de calor mensual",
-    xaxis_title="Año",
-    yaxis_title="Mes",
-    template="plotly_white"
+st.plotly_chart(
+    fig,
+    use_container_width=True,
+    config={"displaylogo": False}
 )
 
-izquierda2, derecha2 = st.columns(2)
+# RECOMENDACION DINAMICA
 
-with izquierda2:
-    st.plotly_chart(fig3, use_container_width=True)
+# RECOMENDACION ESTRATEGICA
 
-with derecha2:
-    st.plotly_chart(fig4, use_container_width=True)
+st.markdown("#### 🎯 Recomendación estratégica")
+
+alza = comparacion[
+    comparacion["variacion"] > 0
+]
+
+if equidad:
+    seleccion = comparacion.nsmallest(
+        4, "conexiones_final"
+    )
+    seleccion = seleccion[
+        seleccion["variacion"] > 0
+    ].nlargest(3, "variacion")
+else:
+    seleccion = alza.nlargest(3, "variacion")
+
+if equidad and len(comparacion) < 4:
+    st.info(
+        "Se necesitan al menos cuatro comunas "
+        "comparables para aplicar este criterio "
+        "de priorización territorial."
+    )
+
+elif seleccion.empty:
+    st.info(
+        "No se identificaron candidatas con "
+        "crecimiento positivo. Se recomienda "
+        "ampliar el análisis."
+    )
+
+else:
+    nombres = ", ".join(
+        fila.comuna
+        for fila in seleccion.itertuples()
+    )
+
+    detalles = "; ".join(
+        f"{fila.comuna}: "
+        f"{numero(fila.conexiones_final)} conexiones "
+        f"(+{numero(fila.variacion)})"
+        for fila in seleccion.itertuples()
+    )
+
+    motivo = (
+        "su bajo número de conexiones y "
+        "el crecimiento observado"
+        if equidad
+        else "sus mayores aumentos absolutos"
+    )
+
+    st.success(
+        f"**Se recomienda evaluar la factibilidad "
+        f"de expansión de internet fijo en "
+        f"{nombres}**, considerando {motivo} "
+        f"entre {desde} y {hasta}."
+    )
+
+    st.caption(
+        f"**Datos que respaldan la propuesta:** "
+        f"{detalles}. La decisión requiere "
+        f"evaluación técnica, económica y social."
+    )
+
+
+# ETICA Y FUENTE
+st.caption(
+    "⚠️ **Decisión ética:** pocas conexiones no "
+    "demuestran falta de cobertura ni demanda "
+    "insatisfecha. Antes de invertir se deben "
+    "verificar hogares, infraestructura, costos "
+    "y necesidades locales."
+)
 
 st.caption(
-    "Los gráficos utilizan comunas con registros "
-    "en ambos meses comparados. La cantidad de "
-    "comunas informadas puede variar en meses "
-    "intermedios. Los datos faltantes no "
-    "se consideran cero conexiones."
+    "**Fuente:** Subtel, conexiones fijas "
+    "residenciales por comuna. Último mes "
+    "de la base: junio de 2026. "
+    "Los valores faltantes no se consideran cero."
 )
+
+# DATOS ADICIONALES, SIN OCUPAR PANTALLA
+with st.expander("Ver datos y metodología"):
+
+    st.write(
+        "Los totales y gráficos comparativos "
+        "consideran comunas presentes en ambos "
+        "meses. La serie mensual puede tener "
+        "distinta cantidad de comunas informadas."
+    )
+
+    st.dataframe(
+        filtrado,
+        hide_index=True,
+        use_container_width=True
+    )
